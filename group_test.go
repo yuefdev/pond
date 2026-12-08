@@ -3,6 +3,7 @@ package pond
 import (
 	"context"
 	"errors"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -401,6 +402,40 @@ func TestTaskGroupDoneClosesOnContextCancellation(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("Done did not close when the group context was cancelled")
+	}
+}
+
+func TestTaskGroupNoGoroutineLeak(t *testing.T) {
+	pool := NewPool(1)
+	t.Cleanup(pool.StopAndWait)
+
+	// Warm up the pool worker before sampling baseline goroutines.
+	warmup := pool.NewGroup()
+	warmup.Submit(func() {})
+	assert.Equal(t, nil, warmup.Wait())
+
+	before := runtime.NumGoroutine()
+
+	for i := 0; i < 250; i++ {
+		group := pool.NewGroup()
+		group.Submit(func() {})
+		assert.Equal(t, nil, group.Wait())
+	}
+
+	for i := 0; i < 250; i++ {
+		group := pool.NewGroup()
+		group.Submit(func() {})
+		<-group.Done()
+		assert.Equal(t, nil, group.Wait())
+	}
+
+	deadline := time.Now().Add(time.Second)
+	for runtime.NumGoroutine() > before+10 && time.Now().Before(deadline) {
+		runtime.Gosched()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := runtime.NumGoroutine(); got > before+10 {
+		t.Fatalf("goroutine leak after completed task groups: before=%d after=%d", before, got)
 	}
 }
 
